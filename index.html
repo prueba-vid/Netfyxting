@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DDK Combat — Host Relay P2P</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      background: #0f172a;
+      color: #f8fafc;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .card {
+      width: 100%;
+      max-width: 480px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 14px;
+      padding: 22px;
+      box-shadow: 0 20px 40px rgba(0,0,0,0.45);
+    }
+    h1 { margin: 0 0 4px; font-size: 20px; color: #38bdf8; }
+    .sub { font-size: 13px; color: #94a3b8; margin-bottom: 18px; }
+    .status-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+    }
+    .badge {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #475569;
+      color: #fff;
+    }
+    .badge.on { background: #16a34a; }
+    .badge.wait { background: #d97706; }
+    .badge.off { background: #dc2626; }
+    .code-display {
+      text-align: center;
+      background: #0f172a;
+      border: 2px dashed #38bdf8;
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 14px;
+      display: none;
+    }
+    .code-display .lbl { font-size: 12px; color: #94a3b8; }
+    .code-display .code {
+      font-family: ui-monospace, monospace;
+      font-size: 32px;
+      font-weight: 800;
+      letter-spacing: 5px;
+      color: #38bdf8;
+      margin: 4px 0 8px;
+    }
+    button {
+      border: 0;
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-weight: 700;
+      font-size: 14px;
+      cursor: pointer;
+      color: #fff;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+    .btn-create { background: #16a34a; }
+    .btn-stop { background: #dc2626; }
+    .btn-copy { background: #0284c7; padding: 6px 12px; font-size: 12px; }
+    .stats {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .stat {
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 10px 12px;
+      text-align: center;
+    }
+    .stat .k { font-size: 11px; color: #94a3b8; }
+    .stat .v { font-size: 20px; font-weight: 800; color: #34d399; margin-top: 2px; }
+    #log {
+      background: #020617;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 10px;
+      height: 185px;
+      overflow-y: auto;
+      font-family: ui-monospace, monospace;
+      font-size: 12px;
+      line-height: 1.45;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+    }
+    .ok { color: #4ade80; }
+    .warn { color: #fbbf24; }
+    .err { color: #f87171; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>DDK Combat — Host Relay P2P</h1>
+    <div class="sub">Código aleatorio de 5 caracteres igual a DDK Combat</div>
+
+    <div class="status-box">
+      <span>Estado del P2P</span>
+      <span id="statusBadge" class="badge off">APAGADO</span>
+    </div>
+
+    <div id="codeBox" class="code-display">
+      <div class="lbl">Código de sala para entrar en DDK Combat:</div>
+      <div id="roomCodeText" class="code">-----</div>
+      <button id="btnCopy" class="btn-copy">Copiar código</button>
+    </div>
+
+    <div class="btn-row">
+      <button id="btnCreate" class="btn-create">Crear Host P2P</button>
+      <button id="btnStop" class="btn-stop" disabled>Apagar P2P</button>
+    </div>
+
+    <div class="stats">
+      <div class="stat">
+        <div class="k">JUGADORES CONECTADOS</div>
+        <div id="peerCount" class="v">0</div>
+      </div>
+      <div class="stat">
+        <div class="k">PAQUETES REENVIADOS</div>
+        <div id="packetCount" class="v">0</div>
+      </div>
+    </div>
+
+    <div id="log"></div>
+  </div>
+
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script>
+    (function () {
+      const PEER_PREFIX = "ddk-combat-room-";
+      const KEEPALIVE_MS = 12000;
+      const MAX_ID_RETRIES = 6;
+
+      const PEER_OPTIONS = {
+        debug: 0,
+        config: {
+          iceServers: [
+            { urls: "stun:stun.l.google.com:19302" },
+            { urls: "stun:stun1.l.google.com:19302" },
+            { urls: "stun:stun2.l.google.com:19302" }
+          ]
+        }
+      };
+
+      const statusBadge = document.getElementById("statusBadge");
+      const codeBox = document.getElementById("codeBox");
+      const roomCodeText = document.getElementById("roomCodeText");
+      const btnCreate = document.getElementById("btnCreate");
+      const btnStop = document.getElementById("btnStop");
+      const btnCopy = document.getElementById("btnCopy");
+      const peerCountEl = document.getElementById("peerCount");
+      const packetCountEl = document.getElementById("packetCount");
+      const logEl = document.getElementById("log");
+
+      let peer = null;
+      let connections = {};
+      let activeCode = null;
+      let packetsRelayed = 0;
+      let creating = false;
+      let manualStop = false;
+      let retryTimeout = null;
+      let reconnectTimeout = null;
+      let keepaliveInterval = null;
+      let reconnectAttempts = 0;
+      let idRetries = 0;
+
+      function log(msg, cls = "") {
+        const line = document.createElement("div");
+        if (cls) line.className = cls;
+        line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+        logEl.appendChild(line);
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+
+      function setStatus(text, type) {
+        statusBadge.textContent = text;
+        statusBadge.className = "badge " + type;
+      }
+
+      function updateCounters() {
+        const openCount = Object.values(connections).filter(c => c && c.open).length;
+        peerCountEl.textContent = String(openCount);
+        packetCountEl.textContent = String(packetsRelayed);
+      }
+
+      function generarCodigo5Digitos() {
+        const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+        let code = "";
+        for (let i = 0; i < 5; i++) {
+          code += chars.charAt(Math.floor(Math.random() * chars.length));
+        }
+        return code;
+      }
+
+      function clearTimers() {
+        if (retryTimeout) { clearTimeout(retryTimeout); retryTimeout = null; }
+        if (reconnectTimeout) { clearTimeout(reconnectTimeout); reconnectTimeout = null; }
+        if (keepaliveInterval) { clearInterval(keepaliveInterval); keepaliveInterval = null; }
+      }
+
+      function startKeepalive() {
+        if (keepaliveInterval) clearInterval(keepaliveInterval);
+        keepaliveInterval = setInterval(() => {
+          const payload = JSON.stringify({ type: "PING", ts: Date.now(), senderId: peer?.id || "host" });
+          Object.keys(connections).forEach(peerId => {
+            const c = connections[peerId];
+            if (c && c.open) {
+              try { c.send(payload); } catch (_) {}
+            }
+          });
+        }, KEEPALIVE_MS);
+      }
+
+      function scheduleSignalingReconnect(targetPeer) {
+        if (manualStop || !targetPeer || targetPeer.destroyed || peer !== targetPeer) return;
+        if (reconnectTimeout) return;
+
+        reconnectAttempts++;
+        const delay = Math.min(15000, 1200 * Math.pow(1.6, Math.min(reconnectAttempts - 1, 5)));
+        setStatus("RECONECTANDO...", "wait");
+        log(`Señalización caída; reintentando en ${(delay / 1000).toFixed(1)}s (intento ${reconnectAttempts})...`, "warn");
+
+        reconnectTimeout = setTimeout(() => {
+          reconnectTimeout = null;
+          if (manualStop || !targetPeer || targetPeer.destroyed || peer !== targetPeer) return;
+          if (targetPeer.disconnected) {
+            try {
+              targetPeer.reconnect();
+            } catch (e) {
+              log(`Fallo al reconectar señalización: ${e?.message || e}`, "err");
+              scheduleSignalingReconnect(targetPeer);
+            }
+          }
+        }, delay);
+      }
+
+      function apagarP2P(silencioso = false, esManual = true) {
+        manualStop = esManual;
+        clearTimers();
+        creating = false;
+        reconnectAttempts = 0;
+
+        Object.keys(connections).forEach(id => {
+          try { if (connections[id]) connections[id].close(); } catch (_) {}
+        });
+        connections = {};
+
+        if (peer) {
+          try { peer.destroy(); } catch (_) {}
+          peer = null;
+        }
+
+        activeCode = null;
+        codeBox.style.display = "none";
+        btnStop.disabled = true;
+        btnCreate.disabled = false;
+        setStatus("APAGADO", "off");
+        updateCounters();
+
+        if (!silencioso) {
+          log("P2P apagado.", "warn");
+        }
+      }
+
+      function broadcastToOthers(excludePeerId, rawData) {
+        const payload = typeof rawData === "string" ? rawData : JSON.stringify(rawData);
+        let enviados = 0;
+
+        Object.keys(connections).forEach(peerId => {
+          if (peerId !== excludePeerId) {
+            const c = connections[peerId];
+            if (c && c.open) {
+              try {
+                c.send(payload);
+                enviados++;
+              } catch (_) {}
+            }
+          }
+        });
+
+        if (enviados > 0) {
+          packetsRelayed += enviados;
+          updateCounters();
+        }
+      }
+
+      function setupConnectionEvents(conn) {
+        const remoteId = conn.peer;
+
+        conn.on("open", () => {
+          connections[remoteId] = conn;
+          updateCounters();
+          log(`Jugador conectado: ${remoteId}`, "ok");
+        });
+
+        conn.on("data", (rawData) => {
+          try {
+            const data = typeof rawData === "string" ? JSON.parse(rawData) : rawData;
+            if (!data || !data.type) return;
+            if (data.type === "PING") {
+              try { conn.send(JSON.stringify({ type: "PONG", ts: Date.now() })); } catch (_) {}
+              return;
+            }
+            if (data.type === "PONG") return;
+
+            if (!data.senderId) data.senderId = remoteId;
+            if (data.type !== "RELAY_ONLY") {
+              broadcastToOthers(remoteId, data);
+            }
+          } catch (_) {
+            log(`Paquete inválido de ${remoteId}`, "err");
+          }
+        });
+
+        conn.on("close", () => {
+          if (connections[remoteId] === conn) {
+            delete connections[remoteId];
+          }
+          updateCounters();
+          log(`Jugador desconectado: ${remoteId}`, "warn");
+        });
+
+        conn.on("error", (err) => {
+          if (connections[remoteId] === conn) {
+            delete connections[remoteId];
+          }
+          updateCounters();
+          log(`Error en conexión con ${remoteId}: ${err?.type || err?.message || "desconocido"}`, "err");
+        });
+      }
+
+      function crearSala() {
+        if (typeof Peer === "undefined") {
+          log("No se cargó PeerJS.", "err");
+          return;
+        }
+        if (creating) return;
+
+        apagarP2P(true, false);
+        creating = true;
+        manualStop = false;
+        setStatus("CREANDO...", "wait");
+        btnCreate.disabled = true;
+
+        const code = generarCodigo5Digitos();
+        const hostPeerId = PEER_PREFIX + code;
+        const currentPeer = new Peer(hostPeerId, PEER_OPTIONS);
+        peer = currentPeer;
+
+        currentPeer.on("open", () => {
+          if (peer !== currentPeer) return;
+          creating = false;
+          reconnectAttempts = 0;
+          idRetries = 0;
+          activeCode = code;
+          roomCodeText.textContent = code;
+          codeBox.style.display = "block";
+          btnStop.disabled = false;
+          setStatus("ACTIVO", "on");
+          startKeepalive();
+          log(`Sala activa: ${code}`, "ok");
+        });
+
+        currentPeer.on("connection", (incomingConn) => {
+          if (peer !== currentPeer || manualStop) return;
+          setupConnectionEvents(incomingConn);
+        });
+
+        currentPeer.on("disconnected", () => {
+          if (peer !== currentPeer || manualStop) return;
+          scheduleSignalingReconnect(currentPeer);
+        });
+
+        currentPeer.on("error", (err) => {
+          if (peer !== currentPeer || manualStop) return;
+          const errType = err?.type || "unknown";
+
+          if (errType === "unavailable-id") {
+            creating = false;
+            try { currentPeer.destroy(); } catch (_) {}
+            peer = null;
+            idRetries++;
+            if (idRetries <= MAX_ID_RETRIES) {
+              const waitMs = 350 * idRetries;
+              log(`ID ${code} ocupado; reintentando en ${waitMs}ms...`, "warn");
+              retryTimeout = setTimeout(crearSala, waitMs);
+            } else {
+              btnCreate.disabled = false;
+              setStatus("ERROR", "off");
+              log("No se pudo asignar un código libre tras varios intentos.", "err");
+            }
+            return;
+          }
+
+          if (errType === "network" || errType === "server-error" || errType === "socket-error" || errType === "socket-closed") {
+            creating = false;
+            scheduleSignalingReconnect(currentPeer);
+            return;
+          }
+
+          creating = false;
+          btnCreate.disabled = false;
+          setStatus("ERROR", "off");
+          log(`Error PeerJS (${errType}): ${err?.message || "desconocido"}`, "err");
+        });
+      }
+
+      btnCreate.addEventListener("click", crearSala);
+      btnStop.addEventListener("click", () => apagarP2P(false, true));
+
+      btnCopy.addEventListener("click", () => {
+        if (!activeCode) return;
+        navigator.clipboard?.writeText(activeCode).then(() => {
+          btnCopy.textContent = "¡Copiado!";
+          setTimeout(() => { btnCopy.textContent = "Copiar código"; }, 1200);
+        });
+      });
+
+      window.addEventListener("beforeunload", () => apagarP2P(true, true));
+      log("Listo. Pulsa 'Crear Host P2P'.");
+    })();
+  </script>
+</body>
+</html>
+
